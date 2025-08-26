@@ -576,43 +576,70 @@ export default function Dashboard() {
 
   // ---------- trade markers (entries/exits) on Z-score chart ----------
   // Normalize trades from live/backtest into {tsMs, kind:'entry'|'exit', dir:'long'|'short'|null, pnl?:number}
-  const normalizedTrades = useMemo(() => {
-    const out = [];
-    if (mode === "live" && Array.isArray(liveTrades)) {
-      for (const t of liveTrades) {
-        const dir = (t.action || "").includes("long_aapl") ? "long" :
-                    (t.action || "").includes("short_aapl") ? "short" : null;
-        // entry
-        if (t.timestamp) {
-          out.push({ tsMs: parseTS(t.timestamp).getTime(), kind: "entry", dir, pnl: null });
+  // helper: pick first valid timestamp (ms) from a set of keys
+const pickTimeMs = (obj, keys) => {
+  for (const k of keys) {
+    const v = obj?.[k];
+    if (v) {
+      const ms = parseTS(v).getTime();
+      if (!Number.isNaN(ms)) return ms;
+    }
+  }
+  return null;
+};
+
+const toNum = (x) => {
+  if (x === null || x === undefined) return null;
+  const n = Number(x);
+  return Number.isFinite(n) ? n : null;
+};
+
+// ---------- trade markers (entries/exits) on Z-score chart ----------
+const normalizedTrades = useMemo(() => {
+  const out = [];
+
+  if (mode === "live" && Array.isArray(liveTrades)) {
+    for (const t of liveTrades) {
+      const dir = /short_aapl/i.test(t.action || "") ? "short"
+                : /long_aapl/i.test(t.action || "")  ? "long"
+                : null;
+
+      // entry
+      const entryMs = pickTimeMs(t, ["timestamp", "open_timestamp", "created_at"]);
+      if (entryMs) out.push({ tsMs: entryMs, kind: "entry", dir, pnl: null });
+
+      // exit (status=closed OR action says exit/close)
+      const isExit = String(t.status || "").toLowerCase() === "closed" ||
+                     /exit|close/i.test(t.action || "");
+      if (isExit) {
+        const exitMs = pickTimeMs(t, [
+          "close_timestamp",
+          "exit_timestamp",
+          "closed_at",
+          "updated_at",
+          "timestamp" // last resort
+        ]);
+        if (exitMs) {
+          out.push({ tsMs: exitMs, kind: "exit", dir, pnl: toNum(t.pnl) });
         }
-        // exit (only if closed)
-        if (t.status === "closed" && t.close_timestamp) {
-          out.push({
-            tsMs: parseTS(t.close_timestamp).getTime(),
-            kind: "exit",
-            dir,
-            pnl: typeof t.pnl === "number" ? t.pnl : (t.pnl ? Number(t.pnl) : null)
-          });
-        }
-      }
-    } else if (mode === "backtest" && Array.isArray(btTrades)) {
-      for (const t of btTrades) {
-        const tsStr = t.timestamp || t.t;
-        if (!tsStr) continue;
-        const side = (t.side || "").toUpperCase();
-        const kind = side.includes("ENTRY") ? "entry" : (side.includes("EXIT") ? "exit" : "entry");
-        const dir = side.includes("SHORT") ? "short" : (side.includes("LONG") ? "long" : null);
-        out.push({
-          tsMs: parseTS(tsStr).getTime(),
-          kind,
-          dir,
-          pnl: typeof t.pnl === "number" ? t.pnl : (t.pnl ? Number(t.pnl) : null)
-        });
       }
     }
-    return out.sort((a, b) => a.tsMs - b.tsMs);
-  }, [mode, liveTrades, btTrades]);
+  } else if (mode === "backtest" && Array.isArray(btTrades)) {
+    for (const t of btTrades) {
+      const tsMs = pickTimeMs(t, ["timestamp", "t"]);
+      if (!tsMs) continue;
+      const side = (t.side || t.action || "").toUpperCase();
+      const kind = /EXIT|CLOSE/.test(side) ? "exit"
+                 : /ENTRY|OPEN/.test(side) ? "entry"
+                 : "entry";
+      const dir  = /SHORT/.test(side) ? "short" : (/LONG/.test(side) ? "long" : null);
+      out.push({ tsMs, kind, dir, pnl: toNum(t.pnl) });
+    }
+  }
+
+  return out.sort((a, b) => a.tsMs - b.tsMs);
+}, [mode, liveTrades, btTrades]);
+
 
   // Build per-point arrays aligned to zAgg indices for Chart.js
   const tradeMarkerSeries = useMemo(() => {
